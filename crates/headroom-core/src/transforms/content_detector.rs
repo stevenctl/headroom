@@ -271,27 +271,89 @@ pub fn is_json_array_of_dicts(content: &str) -> bool {
 
 // ─── Per-type detection helpers ────────────────────────────────────────
 
+/// Minimum dict-array length for an *object-wrapped* array to be worth
+/// routing to SmartCrusher. Top-level arrays have no minimum (existing
+/// behavior); this only gates the wrapped case to avoid labeling small
+/// config blobs as compressible.
+const MIN_WRAPPED_ARRAY: usize = 4;
+
+/// Max depth to look for a wrapped dict-array. Mirrors SmartCrusher's
+/// own recursion: k8s `List` nests `items` one level deep, paginated
+/// APIs sometimes nest `{data:{results:[...]}}` deeper.
+const MAX_WRAP_DEPTH: usize = 4;
+
+/// Largest array-of-objects reachable within `MAX_WRAP_DEPTH`. Used to
+/// decide whether an object that *wraps* a dict-array (rather than being
+/// one) should be handed to `crush()`, which recurses into objects.
+fn largest_dict_array(v: &Value, depth: usize) -> usize {
+    if depth > MAX_WRAP_DEPTH {
+        return 0;
+    }
+    match v {
+        Value::Array(a) => {
+            let here = if !a.is_empty() && a.iter().all(Value::is_object) {
+                a.len()
+            } else {
+                0
+            };
+            here.max(
+                a.iter()
+                    .map(|x| largest_dict_array(x, depth + 1))
+                    .max()
+                    .unwrap_or(0),
+            )
+        }
+        Value::Object(m) => m
+            .values()
+            .map(|x| largest_dict_array(x, depth + 1))
+            .max()
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
 fn try_detect_json(content: &str) -> Option<DetectionResult> {
     let trimmed = content.trim();
-    if !trimmed.starts_with('[') {
+    if !trimmed.starts_with('[') && !trimmed.starts_with('{') {
         return None;
     }
     let parsed: Value = serde_json::from_str(trimmed).ok()?;
-    let arr = parsed.as_array()?;
-    let item_count = arr.len();
-    let is_dict_array = !arr.is_empty() && arr.iter().all(|v| v.is_object());
-    let confidence = if is_dict_array { 1.0 } else { 0.8 };
-    Some(DetectionResult::new(
-        ContentType::JsonArray,
-        confidence,
-        json!({
-            "item_count": item_count,
-            "is_dict_array": is_dict_array,
-        })
-        .as_object()
-        .cloned()
-        .unwrap(),
-    ))
+    match &parsed {
+        // Top-level array (unchanged behavior).
+        Value::Array(arr) => {
+            let item_count = arr.len();
+            let is_dict_array = !arr.is_empty() && arr.iter().all(Value::is_object);
+            let confidence = if is_dict_array { 1.0 } else { 0.8 };
+            Some(DetectionResult::new(
+                ContentType::JsonArray,
+                confidence,
+                json!({ "item_count": item_count, "is_dict_array": is_dict_array })
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            ))
+        }
+        // Object wrapping a dict-array: k8s `List` (`{kind,items:[...]}`),
+        // paginated responses (`{data:[...]}`), etc. `crush()` recurses
+        // into objects, so route these to SmartCrusher as well — without
+        // this they fall through to source-code/plain-text no-ops.
+        Value::Object(_) => {
+            let nested = largest_dict_array(&parsed, 0);
+            if nested >= MIN_WRAPPED_ARRAY {
+                Some(DetectionResult::new(
+                    ContentType::JsonArray,
+                    0.9,
+                    json!({ "item_count": nested, "is_dict_array": true, "wrapped": true })
+                        .as_object()
+                        .cloned()
+                        .unwrap(),
+                ))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 fn try_detect_diff(content: &str) -> Option<DetectionResult> {
@@ -738,6 +800,29 @@ func helper() {}
     fn is_json_array_of_dicts_empty_returns_false() {
         // Empty array is JsonArray but not is_dict_array.
         assert!(!is_json_array_of_dicts("[]"));
+    }
+
+    #[test]
+    fn k8s_list_object_detects_as_json_array() {
+        // `kubectl get -o json` wraps resources in a List object; it must
+        // route to SmartCrusher, not fall through to a no-op.
+        let items: Vec<String> = (0..6)
+            .map(|i| format!(r#"{{"kind":"DestinationRule","metadata":{{"name":"dr-{i}"}},"spec":{{"host":"h{i}"}}}}"#))
+            .collect();
+        let list = format!(r#"{{"apiVersion":"v1","kind":"List","items":[{}]}}"#, items.join(","));
+        let r = detect_content_type(&list);
+        assert_eq!(r.content_type, ContentType::JsonArray);
+        assert_eq!(r.metadata.get("wrapped").and_then(|v| v.as_bool()), Some(true));
+    }
+
+    #[test]
+    fn small_object_without_array_not_json_array() {
+        // A plain config object with no sizable dict-array must not be
+        // misrouted to the array compressor.
+        assert_ne!(
+            detect_content_type(r#"{"host":"x","port":80,"tls":{"mode":"STRICT"}}"#).content_type,
+            ContentType::JsonArray,
+        );
     }
 
     #[test]

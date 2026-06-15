@@ -7,6 +7,8 @@
 
 pub mod json_minifier;
 pub mod log_template;
+pub mod smart_crusher_lossless;
 
 pub use json_minifier::JsonMinifier;
 pub use log_template::LogTemplate;
+pub use smart_crusher_lossless::SmartCrusherLossless;
