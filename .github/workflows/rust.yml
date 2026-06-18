@@ -60,6 +60,12 @@ jobs:
         run: cargo clippy --workspace -- -D warnings
       - name: cargo test
         run: cargo test --workspace
+      # Slim build for external consumers (no fastembed / HF download).
+      # Keeps the `embeddings`-off cfg branches from rotting.
+      - name: cargo check headroom-core (no default features)
+        run: cargo check -p headroom-core --no-default-features
+      - name: cargo test headroom-core (no default features)
+        run: cargo test -p headroom-core --no-default-features
 
   wheels:
     name: wheels (${{ matrix.target }})

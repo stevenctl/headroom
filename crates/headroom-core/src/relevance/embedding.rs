@@ -19,6 +19,14 @@
 //! fails (e.g. offline + model not cached), callers should fall back
 //! to `HybridScorer::default()` which uses the stub-fallback scorer.
 //!
+//! # Feature gate
+//!
+//! The fastembed dependency is gated behind the `embeddings` cargo
+//! feature (on by default). Without it this module compiles as a
+//! permanently-unavailable stub: `try_new()` always errors,
+//! `is_available()` is always `false`, and `HybridScorer` runs
+//! BM25-only — no ONNX model, no HuggingFace network access.
+//!
 //! # Output stability vs Python
 //!
 //! Both languages call into the same ONNX file via ONNX Runtime (`ort`
@@ -26,8 +34,10 @@
 //! kernels, same weights — embeddings agree to floating-point
 //! representation. Cosine similarity agrees to ~1e-6.
 
+#[cfg(feature = "embeddings")]
 use std::sync::Mutex;
 
+#[cfg(feature = "embeddings")]
 use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
 
 use super::base::{RelevanceScore, RelevanceScorer};
@@ -52,6 +62,10 @@ pub struct EmbeddingScorer {
     /// for the SmartCrusher hot path — embedding inference is the
     /// dominant cost so contention is bounded by inference latency,
     /// not lock latency.
+    ///
+    /// Absent without the `embeddings` feature — the scorer is then a
+    /// permanently-unavailable stub and `HybridScorer` uses BM25-only.
+    #[cfg(feature = "embeddings")]
     model: Option<Mutex<TextEmbedding>>,
 }
 
@@ -70,11 +84,13 @@ impl Default for EmbeddingScorer {
     fn default() -> Self {
         EmbeddingScorer {
             model_name: "BAAI/bge-small-en-v1.5".to_string(),
+            #[cfg(feature = "embeddings")]
             model: None,
         }
     }
 }
 
+#[cfg(feature = "embeddings")]
 impl EmbeddingScorer {
     /// Construct the scorer with the default model
     /// (BAAI/bge-small-en-v1.5). May trigger a one-time HF Hub
@@ -103,6 +119,17 @@ impl EmbeddingScorer {
     }
 }
 
+#[cfg(not(feature = "embeddings"))]
+impl EmbeddingScorer {
+    /// Stub: the crate was compiled without the `embeddings` feature,
+    /// so no model can ever be loaded. Always errors; `HybridScorer`
+    /// callers should use the BM25-fallback path.
+    pub fn try_new() -> Result<Self, String> {
+        Err("headroom-core was compiled without the `embeddings` feature".to_string())
+    }
+}
+
+#[cfg(feature = "embeddings")]
 impl RelevanceScorer for EmbeddingScorer {
     fn score(&self, item: &str, context: &str) -> RelevanceScore {
         if item.is_empty() || context.is_empty() {
@@ -192,8 +219,35 @@ impl RelevanceScorer for EmbeddingScorer {
     }
 }
 
+#[cfg(not(feature = "embeddings"))]
+impl RelevanceScorer for EmbeddingScorer {
+    fn score(&self, item: &str, context: &str) -> RelevanceScore {
+        // Mirror the model-backed impl's empty-input short circuit so
+        // callers see the same reason strings in both feature configs.
+        if item.is_empty() || context.is_empty() {
+            return RelevanceScore::empty("Embedding: empty input");
+        }
+        RelevanceScore::empty("Embedding: compiled without `embeddings` feature")
+    }
+
+    fn score_batch(&self, items: &[&str], _context: &str) -> Vec<RelevanceScore> {
+        items
+            .iter()
+            .map(|_| RelevanceScore::empty("Embedding: compiled without `embeddings` feature"))
+            .collect()
+    }
+
+    fn is_available(&self) -> bool {
+        false
+    }
+}
+
 /// Cosine similarity for two vectors. Clamped to `[0, 1]` since we
 /// only care about positive similarity (mirrors Python `_cosine_similarity`).
+///
+/// Compiled (and unit-tested) in both feature configs; only the
+/// `embeddings` scorer impl calls it outside of tests.
+#[cfg_attr(not(feature = "embeddings"), allow(dead_code))]
 fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     if a.is_empty() || b.is_empty() || a.len() != b.len() {
         return 0.0;
@@ -224,6 +278,7 @@ mod tests {
     // download). Without the env var, only the offline-safe stub
     // path is exercised.
 
+    #[cfg(feature = "embeddings")]
     fn fastembed_enabled() -> bool {
         std::env::var("RUN_FASTEMBED_TESTS").is_ok()
     }
@@ -233,6 +288,7 @@ mod tests {
     fn unavailable_scorer() -> EmbeddingScorer {
         EmbeddingScorer {
             model_name: "test".to_string(),
+            #[cfg(feature = "embeddings")]
             model: None,
         }
     }
@@ -312,6 +368,7 @@ mod tests {
 
     // ---------- model-backed tests (gated on RUN_FASTEMBED_TESTS) ----------
 
+    #[cfg(feature = "embeddings")]
     #[test]
     fn fastembed_loads_default_model() {
         if !fastembed_enabled() {
@@ -322,6 +379,7 @@ mod tests {
         assert_eq!(s.model_name, "BGESmallENV15");
     }
 
+    #[cfg(feature = "embeddings")]
     #[test]
     fn fastembed_semantic_match_outranks_unrelated() {
         if !fastembed_enabled() {
@@ -338,6 +396,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "embeddings")]
     #[test]
     fn fastembed_batch_returns_one_score_per_item() {
         if !fastembed_enabled() {

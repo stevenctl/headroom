@@ -9,7 +9,15 @@ description = "Core Headroom types and compression transform traits (Rust)."
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
+# Declared directly (not via workspace) so `arbitrary_precision` can be
+# feature-gated: cargo features unify tree-wide, and downstream
+# consumers (e.g. agentgateway) must be able to depend on headroom-core
+# without flipping the behavior of their own `serde_json::Value`
+# serialization (with `arbitrary_precision`, Value numbers serialize
+# through non-JSON serializers as a `$serde_json::private::Number`
+# token). `preserve_order` and `raw_value` are additive/structural and
+# stay unconditional.
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 bytes = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -53,6 +61,14 @@ flate2 = "1"
 # int8-quantized ONNX) auto-downloads from HuggingFace Hub on first use.
 # Same library + same model = byte-equal embeddings between Python and Rust
 # (both call into ONNX Runtime over the identical ONNX file).
+#
+# Optional, gated behind the `embeddings` feature (on by default). External
+# consumers that want a slim build with no HuggingFace network dependency
+# use `default-features = false`; `EmbeddingScorer` then compiles as a
+# permanently-unavailable stub and `HybridScorer` falls back to BM25-only.
+# Note `magika` keeps `ort` in the tree regardless — opting out of
+# `embeddings` removes fastembed's dep subtree and the runtime model
+# download, not the ONNX Runtime itself.
 #
 # `default-features = false` + explicit rustls features eliminates the
 # transitive `native-tls` → `openssl-sys` dependency that fastembed's
@@ -123,24 +139,52 @@ redis = { version = "0.27", optional = true, default-features = false }
 http = "1"
 
 [target.'cfg(not(windows))'.dependencies]
-fastembed = { version = "5", default-features = false, features = [
+fastembed = { version = "5", optional = true, default-features = false, features = [
     "hf-hub-rustls-tls",
     "ort-download-binaries-rustls-tls",
     "image-models",
+] }
+# `magika` declares `ort` with `default-features = false` and no linking
+# strategy, expecting a consumer to pick one. With `embeddings` on,
+# fastembed's `ort-download-binaries-rustls-tls` used to provide it
+# tree-wide; without fastembed the final binary fails to link
+# (`undefined symbol: OrtGetApiBase`). Declare ort directly with just
+# the linking features so magika links in both feature configs. Version
+# pinned to match fastembed's and magika's `=2.0.0-rc.12` requirement.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = [
+    "download-binaries",
+    "tls-rustls",
 ] }
 
 [target.'cfg(windows)'.dependencies]
 # `ort-download-binaries-*` emits DirectML link libs on Windows (`DXCORE`,
 # `DXGI`, `D3D12`, `DirectML`). Users installing `headroom-ai[all]` from
 # sdist often do not have those SDK libs, so load ORT dynamically instead.
-fastembed = { version = "5", default-features = false, features = [
+fastembed = { version = "5", optional = true, default-features = false, features = [
     "hf-hub-rustls-tls",
     "ort-load-dynamic",
     "image-models",
 ] }
+# Same linking-strategy rationale as the non-Windows `ort` entry above;
+# dynamic loading on Windows for the same reason as fastembed's
+# `ort-load-dynamic`.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = [
+    "load-dynamic",
+] }
 
 [features]
-default = []
+default = ["embeddings", "arbitrary-precision"]
+# Compile the fastembed-backed `EmbeddingScorer`. Off, the scorer is a
+# permanently-unavailable stub (BM25 fallback kicks in) and the build
+# drops fastembed's dependency subtree plus the runtime HuggingFace
+# model download. `ort` stays in the tree via `magika` either way.
+embeddings = ["dep:fastembed"]
+# Byte-faithful number round-trips in JSON transforms (large ints
+# beyond 2^53, float formatting like `1.0`). On by default; external
+# consumers that must not have `arbitrary_precision` unified into
+# their own serde_json can opt out, accepting that extreme-precision
+# numbers may be reformatted by the JSON minifier.
+arbitrary-precision = ["serde_json/arbitrary_precision"]
 # Compile in the Redis CCR backend. Enable for multi-worker deployments
 # that want a shared CCR store with no sticky-session at the LB. The
 # SQLite backend (always compiled) is the production default for

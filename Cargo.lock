@@ -1826,6 +1826,7 @@ dependencies = [
  "http 1.4.0",
  "magika",
  "md-5",
+ "ort",
  "proptest",
  "rayon",
  "redis",
