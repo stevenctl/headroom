@@ -624,6 +624,11 @@ class HeadroomProxy(
         )
         if config.disable_kompress:
             router_config.enable_kompress = False
+        # Fixed acceptance threshold: relaxed == aggressive collapses the
+        # context-pressure interpolation to a constant (prefix-stable output).
+        if config.min_compression_ratio is not None:
+            router_config.min_ratio_relaxed = config.min_compression_ratio
+            router_config.min_ratio_aggressive = config.min_compression_ratio
         # A non-None exclude_tools replaces DEFAULT_EXCLUDE_TOOLS in
         # ContentRouter, so merge rather than assign.
         if config.exclude_tools:

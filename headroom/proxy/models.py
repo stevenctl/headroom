@@ -175,6 +175,10 @@ class ProxyConfig:
     protect_recent: int | None = None
     protect_analysis_context: bool | None = None
     accuracy_guard: str | None = None
+    # Fixed compression acceptance threshold (env: HEADROOM_MIN_RATIO). Sets
+    # ContentRouter's min_ratio_relaxed == min_ratio_aggressive so the
+    # context-pressure interpolation collapses to a constant.
+    min_compression_ratio: float | None = None
 
     # Extra tool names whose outputs are never compressed, merged with the
     # built-in DEFAULT_EXCLUDE_TOOLS. None means built-in defaults only.
