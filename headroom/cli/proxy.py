@@ -824,6 +824,7 @@ def proxy(
         protect_analysis_context=_get_env_bool_optional("HEADROOM_PROTECT_ANALYSIS_CONTEXT"),
         accuracy_guard=os.environ.get("HEADROOM_ACCURACY_GUARD") or None,
         min_compression_ratio=_get_env_float_optional("HEADROOM_MIN_RATIO"),
+        compress_marked_blocks=_get_env_bool_optional("HEADROOM_COMPRESS_MARKED_BLOCKS"),
         # CCR opt-outs for compression-only deployments (streaming / non-MCP
         # clients that can't resolve the injected retrieve tool). Defaults keep
         # CCR fully on; each flag flips one dataclass default to False.

@@ -179,6 +179,12 @@ class ProxyConfig:
     # ContentRouter's min_ratio_relaxed == min_ratio_aggressive so the
     # context-pressure interpolation collapses to a constant.
     min_compression_ratio: float | None = None
+    # Compress blocks carrying a cache_control marker (env:
+    # HEADROOM_COMPRESS_MARKED_BLOCKS). Clients like Claude Code move the
+    # marker forward every turn, so skip-if-marked flips a block's bytes one
+    # turn later — a guaranteed prefix bust. Compressing at first sight is
+    # prefix-stable: a new block has nothing cached to bust.
+    compress_marked_blocks: bool | None = None
 
     # Extra tool names whose outputs are never compressed, merged with the
     # built-in DEFAULT_EXCLUDE_TOOLS. None means built-in defaults only.

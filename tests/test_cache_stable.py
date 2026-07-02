@@ -524,3 +524,99 @@ class TestStartupThreading:
         assert _get_env_float_optional("HEADROOM_MIN_RATIO") == 0.75
         monkeypatch.delenv("HEADROOM_MIN_RATIO")
         assert _get_env_float_optional("HEADROOM_MIN_RATIO") is None
+
+
+# ---------------------------------------------------------------------------
+# Rolling cache_control markers (Claude Code behavior).
+#
+# Claude Code marks the newest content block with cache_control and moves the
+# marker forward every turn. The default skip-if-marked protection makes a
+# block's bytes flip one turn later (uncompressed while marked, compressed
+# once the marker moves on) — a guaranteed prefix bust. With
+# compress_marked_blocks the decision is a pure function of content: the block
+# is compressed identically from first sight, marker key preserved.
+# ---------------------------------------------------------------------------
+
+MARKED_CONFIG = {**CACHE_STABLE_CONFIG, "compress_marked_blocks": True}
+
+
+@pytest.fixture
+def marked_client():
+    app = create_app(ProxyConfig(**MARKED_CONFIG))
+    with TestClient(app) as c:
+        yield c
+
+
+def _marked_turns(n: int) -> list[dict]:
+    """Anthropic-block transcript; newest tool_result carries cache_control."""
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "run the batches"}]}]
+    for i in range(n):
+        msgs.append(
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": f"Running batch {i}"},
+                    {
+                        "type": "tool_use",
+                        "id": f"toolu_{i}",
+                        "name": "Bash",
+                        "input": {"command": f"python batch.py --{i}"},
+                    },
+                ],
+            }
+        )
+        msgs.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": f"toolu_{i}",
+                        "content": _big_json(120 + i, f"marked{i}"),
+                    }
+                ],
+            }
+        )
+    # rolling marker on the newest tool_result block, like Claude Code
+    msgs[-1]["content"][0]["cache_control"] = {"type": "ephemeral"}
+    return msgs
+
+
+def test_marked_block_compressed_at_first_sight(marked_client):
+    m1 = _marked_turns(3)
+    out = compress(marked_client, m1)["messages"]
+    marked_in = m1[-1]["content"][0]
+    marked_out = out[-1]["content"][0]
+    assert marked_out.get("cache_control") == {"type": "ephemeral"}, (
+        "cache_control key must survive compression"
+    )
+    assert marked_out["content"] != marked_in["content"], (
+        "marked block should be compressed at first sight"
+    )
+
+
+def test_rolling_marker_prefix_stable(marked_client):
+    out1 = compress(marked_client, _marked_turns(3))["messages"]
+    out2 = compress(marked_client, _marked_turns(4))["messages"]
+    # turn 4 moved the marker off turn 3's tool_result; its bytes must not change
+    for i in range(len(out1) - 1):  # all but the previously-marked last message
+        assert canon(out2[i]) == canon(out1[i]), f"prefix instability at message {i}"
+    # the previously-marked block: identical except the (moved) marker key
+    prev = {k: v for k, v in out1[-1]["content"][0].items() if k != "cache_control"}
+    now = {k: v for k, v in out2[len(out1) - 1]["content"][0].items() if k != "cache_control"}
+    assert canon(prev) == canon(now), "previously-marked block changed bytes after marker moved"
+
+
+def test_default_skip_if_marked_flips_bytes(cache_stable_client):
+    """Documents the bust the flag fixes: without compress_marked_blocks the
+    marked block is untouched while marked, compressed once the marker moves."""
+    out1 = compress(cache_stable_client, _marked_turns(3))["messages"]
+    assert out1[-1]["content"][0]["content"] == _marked_turns(3)[-1]["content"][0]["content"], (
+        "default: marked block stays uncompressed"
+    )
+    out2 = compress(cache_stable_client, _marked_turns(4))["messages"]
+    prev = {k: v for k, v in out1[-1]["content"][0].items() if k != "cache_control"}
+    now = {k: v for k, v in out2[len(out1) - 1]["content"][0].items() if k != "cache_control"}
+    assert canon(prev) != canon(now), (
+        "expected the one-turn flip under default config (bytes change when marker moves)"
+    )

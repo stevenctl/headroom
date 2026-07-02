@@ -613,6 +613,10 @@ class ContentRouterConfig:
     min_ratio_relaxed: float = 0.85  # when context is mostly empty
     min_ratio_aggressive: float = 0.65  # when context is nearly full
 
+    # Compress cache_control-marked blocks too (prefix-stable deployments).
+    # Default False preserves the inline-proxy per-block guarantee.
+    compress_marked_blocks: bool = False
+
     # CCR (Compress-Cache-Retrieve) settings for SmartCrusher
     ccr_enabled: bool = True  # Enable CCR marker injection for reversible compression
     ccr_inject_marker: bool = True  # Add retrieval markers to compressed content
@@ -2793,7 +2797,12 @@ class ContentRouter(Transform):
             # cache breakpoint. Frozen-message-count is a coarse
             # message-level approximation; this is the per-block
             # guarantee that we never bust an explicit cache key.
-            if "cache_control" in block:
+            # With compress_marked_blocks the guarantee inverts: clients that
+            # roll the marker forward every turn (Claude Code) would get this
+            # block compressed one turn later — busting the prefix — so the
+            # prefix-stable choice is to compress it identically from first
+            # sight (the marker key survives via {**block, ...} below).
+            if "cache_control" in block and not self.config.compress_marked_blocks:
                 new_blocks.append(block)
                 if route_counts is not None:
                     route_counts.setdefault("cache_control_protected", 0)

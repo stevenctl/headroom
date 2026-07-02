@@ -629,6 +629,11 @@ class HeadroomProxy(
         if config.min_compression_ratio is not None:
             router_config.min_ratio_relaxed = config.min_compression_ratio
             router_config.min_ratio_aggressive = config.min_compression_ratio
+        # Rolling client cache markers (Claude Code) must not gate compression:
+        # skip-if-marked flips a block's bytes when the marker moves off it
+        # next turn — a guaranteed prefix bust.
+        if config.compress_marked_blocks:
+            router_config.compress_marked_blocks = True
         # A non-None exclude_tools replaces DEFAULT_EXCLUDE_TOOLS in
         # ContentRouter, so merge rather than assign.
         if config.exclude_tools:
